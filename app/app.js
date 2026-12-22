@@ -18,17 +18,24 @@ const TYPES = {
   div_yield: { label: "Direktavkastning", short: "Direktavk." },
   equity_ratio: { label: "Soliditet", short: "Soliditet" },
   debt_equity: { label: "Skuldsättningsgrad", short: "Skuldsättning" },
+  fcf_yield: { label: "FCF-avkastning", short: "FCF-avk." },
 };
-const STOCK_TYPES = ["stock", "pe_ratio", "pb_ratio", "div_yield", "equity_ratio", "debt_equity"];
+const STOCK_TYPES = ["stock", "pe_ratio", "pb_ratio", "div_yield", "fcf_yield", "equity_ratio", "debt_equity"];
 const REPORT = new Set(["equity_ratio", "debt_equity"]);
+// Behöver rapportsiffror; FCF-avkastningen ändras med kursen och påminner med vilotid som P/E
+const NEEDS_REPORT = new Set([...REPORT, "fcf_yield"]);
 const HELP = {
   pe_ratio: "Kursen delat med vinsten per aktie. Lågt = billigt i förhållande till vinsten.",
   pb_ratio: "Kursen delat med eget kapital per aktie. Under 1 betyder att börsen värderar bolaget lägre än det egna kapitalet i böckerna.",
   div_yield: "Utdelningen senaste året delat med kursen. Stiger när kursen faller.",
   equity_ratio: "Eget kapital delat med tillgångarna — hur stor del som inte är lånad. Under 30 % brukar räknas som lågt (banker och fastighetsbolag ligger ofta lägre).",
   debt_equity: "Lån delat med eget kapital. Över 1 = mer lån än eget kapital.",
+  fcf_yield: "Fritt kassaflöde senaste 12 månaderna (pengarna från rörelsen minus investeringar) delat med börsvärdet. Över 5–8 % brukar räknas som billigt; negativt = bolaget bränner pengar. Stiger när kursen faller.",
 };
-const defaultAbove = (t) => t === "div_yield" || t === "debt_equity";
+const defaultAbove = (t) => t === "div_yield" || t === "debt_equity" || t === "fcf_yield";
+const sameCur = (q, b) => !b?.fcfCurrency || !q?.currency || b.fcfCurrency === q.currency;
+const fcfYield = (q, b) => (b?.fcf != null && q?.marketCap > 0 && sameCur(q, b) ? (b.fcf / q.marketCap) * 100 : null);
+const fcfPerShare = (q, b) => (b?.fcf != null && q?.marketCap > 0 && q?.price > 0 && sameCur(q, b) ? b.fcf / (q.marketCap / q.price) : null);
 
 // ── Lagring i webbläsaren (kan saknas i privat läge: då fungerar appen ändå under besöket) ──
 
@@ -129,7 +136,7 @@ async function loadFromServer() {
 async function refreshValues() {
   const symbols = [...new Set(S.alerts.map((a) => a.symbol))];
   if (!symbols.length) return;
-  const report = [...new Set(S.alerts.filter((a) => REPORT.has(a.type)).map((a) => a.symbol))];
+  const report = [...new Set(S.alerts.filter((a) => NEEDS_REPORT.has(a.type)).map((a) => a.symbol))];
   try {
     const r = await api(`/v1/web/quotes?s=${encodeURIComponent(symbols.join(","))}&b=${encodeURIComponent(report.join(","))}`);
     S.values = { quotes: { ...S.values.quotes, ...r.quotes }, balances: { ...S.values.balances, ...r.balances }, t: Date.now() };
@@ -154,7 +161,7 @@ function fmtValue(type, v, cur) {
   if (v === null || v === undefined) return "–";
   if (type === "pe_ratio") return "P/E " + fmtNum(v);
   if (type === "pb_ratio") return "P/B " + fmtNum(v);
-  if (type === "div_yield" || type === "equity_ratio") return fmtNum(v, 1) + " %";
+  if (type === "div_yield" || type === "equity_ratio" || type === "fcf_yield") return fmtNum(v, 1) + " %";
   if (type === "debt_equity") return fmtNum(v);
   return money(v, cur);
 }
@@ -192,10 +199,16 @@ function alertValue(a, q, b) {
     case "div_yield": return q?.dividendYield ?? null;
     case "equity_ratio": return b?.equityRatio ?? null;
     case "debt_equity": return b?.debtEquity ?? null;
+    case "fcf_yield": return fcfYield(q, b);
   }
   return null;
 }
 function missing(a, q, b) {
+  if (a.type === "fcf_yield") {
+    if (b?.fcf == null) return "Inget kassaflöde i rapporten";
+    if (!q?.marketCap) return "Inget börsvärde";
+    return `Rapporterar i ${b.fcfCurrency}, handlas i ${q.currency}`;
+  }
   if (REPORT.has(a.type)) return b ? "Negativt eget kapital?" : "Ingen balansräkning";
   if (!q) return "Ingen data";
   return ({ pe_ratio: "Inget P/E (förlust?)", pb_ratio: "Inget P/B", div_yield: "Ingen utdelning" })[a.type] || "Inget pris";
@@ -446,7 +459,7 @@ function viewForm(symbol, editId) {
   const cur = curOf(d, q);
   const now = alertValue(d, q, b);
   const types = d.type === "crypto" ? ["crypto"] : STOCK_TYPES;
-  const unit = d.type === "div_yield" || d.type === "equity_ratio" ? "%" : d.type === "pe_ratio" ? "P/E" : d.type === "pb_ratio" ? "P/B" : d.type === "debt_equity" ? "ggr" : cur;
+  const unit = d.type === "div_yield" || d.type === "equity_ratio" || d.type === "fcf_yield" ? "%" : d.type === "pe_ratio" ? "P/E" : d.type === "pb_ratio" ? "P/B" : d.type === "debt_equity" ? "ggr" : cur;
   const quick = now !== null ? [-10, -5, 5, 10].map((p) => `<button class="chip" data-act="quick" data-p="${p}">${p > 0 ? "+" : ""}${p} %</button>`).join("") : "";
   return `<div class="stock-head">
       <h1>${h(d.name)}</h1>
@@ -455,7 +468,7 @@ function viewForm(symbol, editId) {
     <section class="card">
       ${types.length > 1 ? `<div class="chips wrap" role="group" aria-label="Vad ska bevakas">${types.map((t) => `<button class="chip" data-act="type" data-type="${t}" aria-pressed="${d.type === t}">${TYPES[t].label}</button>`).join("")}</div>` : ""}
       ${HELP[d.type] ? `<p class="muted small">${h(HELP[d.type])}</p>` : ""}
-      <p>Nu: <b class="num">${now === null ? (info || q ? h(missing(d, q, b)) : "hämtar…") : h(fmtValue(d.type, now, cur))}</b>${REPORT.has(d.type) && b ? `<span class="muted small"> · rapport ${h(b.asOf)}</span>` : ""}</p>
+      <p>Nu: <b class="num">${now === null ? (info || q ? h(missing(d, q, b)) : "hämtar…") : h(fmtValue(d.type, now, cur))}</b>${NEEDS_REPORT.has(d.type) && b ? `<span class="muted small"> · rapport ${h(d.type === "fcf_yield" ? b.fcfAsOf : b.asOf)}</span>` : ""}</p>
       <div class="seg" role="group" aria-label="Riktning">
         <button data-act="dir" data-dir="below" aria-pressed="${d.direction === "below"}">Larma under</button>
         <button data-act="dir" data-dir="above" aria-pressed="${d.direction === "above"}">Larma över</button>
@@ -577,6 +590,8 @@ function stockDetails(symbol) {
     ["P/E-tal", q.pe != null ? fmtNum(q.pe) : "–"],
     ["P/B-tal", q.pb != null ? fmtNum(q.pb) : "–"],
     ["Direktavkastning", q.dividendYield != null ? fmtNum(q.dividendYield, 1) + " %" : "–"],
+    ["FCF-avkastning", fcfYield(q, b) != null ? fmtNum(fcfYield(q, b), 1) + " %" : "–"],
+    ["Fritt kassaflöde per aktie", fcfPerShare(q, b) != null ? money(fcfPerShare(q, b), currencySymbol(b.fcfCurrency || q.currency)) : "–"],
     ["Eget kapital per aktie", q.bookValue != null ? money(q.bookValue, rep) : "–"],
     ["52 veckor, lägst – högst", q.low52 != null ? `${fmtNum(q.low52, autoDecimals(q.low52))} – ${fmtNum(q.high52, autoDecimals(q.high52))}` : "–"],
     ["Börsvärde", q.marketCap != null ? big(q.marketCap, cur) : "–"],
@@ -590,6 +605,7 @@ function stockDetails(symbol) {
       ["Soliditet", b.equityRatio != null ? fmtNum(b.equityRatio, 1) + " %" : "–"],
       ["Skuldsättningsgrad", b.debtEquity != null ? fmtNum(b.debtEquity) : "–"],
     ];
+    if (b.fcf != null) brows.push([`Fritt kassaflöde (${b.fcfTrailing ? "12 mån" : "helår"}, ${b.fcfAsOf})`, big(b.fcf, currencySymbol(b.fcfCurrency))]);
     out.push(`<section class="card"><div class="section-title"><h2>Balansräkning</h2><span class="muted small">per ${h(b.asOf)}</span></div>
       <dl class="kv">${brows.map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join("")}</dl></section>`);
   }

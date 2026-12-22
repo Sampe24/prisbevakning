@@ -79,7 +79,7 @@
     text('sub', (o.f ? o.f + ' ' + verb + ' ' : '') + alerts.length + (alerts.length === 1 ? ' bevakning' : ' bevakningar'));
     var box = document.getElementById('list');
     var types = { stock: 'Kurs', pe_ratio: 'P/E', crypto: 'Krypto', pb_ratio: 'P/B', div_yield: 'Direktavkastning',
-                  equity_ratio: 'Soliditet', debt_equity: 'Skuldsättningsgrad' };
+                  equity_ratio: 'Soliditet', debt_equity: 'Skuldsättningsgrad', fcf_yield: 'FCF-avkastning' };
     alerts.forEach(function (a) {
       var row = document.createElement('div'); row.className = 'row';
       var name = document.createElement('b'); name.textContent = a.n || a.s;
