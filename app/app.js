@@ -480,7 +480,7 @@ function viewForm(symbol, editId) {
       ${S.lists.length > 1 ? `<label class="field">Lista<select class="input" id="list">${S.lists.map((l) => `<option value="${h(l.id)}"${l.id === d.list ? " selected" : ""}>${h(l.name)}</option>`).join("")}</select></label>` : ""}
       ${!REPORT.has(d.type) ? `<label class="field">Påminn igen efter
         <select class="input" id="cooldown">${[[6, "6 timmar"], [12, "12 timmar"], [24, "1 dygn"], [72, "3 dygn"], [168, "1 vecka"]].map(([v, t]) => `<option value="${v}"${d.cooldown_hours === v ? " selected" : ""}>${t}</option>`).join("")}</select></label>` : `<p class="muted small">Nyckeltal från rapporten ger en notis per ny rapport.</p>`}
-      ${d.symbol.endsWith(".ST") ? `<label class="toggle"><span>Notis när någon i ledningen köper eller säljer</span><input type="checkbox" id="insider-toggle"${d.insider ? " checked" : ""}></label>` : ""}
+      ${hasInsider(d.symbol) ? `<label class="toggle"><span>Notis när någon i ledningen köper eller säljer</span><input type="checkbox" id="insider-toggle"${d.insider ? " checked" : ""}></label>` : ""}
       <div class="row">
         <button class="btn" data-act="save">${d.isNew ? "Spara bevakning" : "Spara ändringar"}</button>
         ${d.isNew ? `<a class="btn ghost" href="#/add">Avbryt</a>` : `<button class="btn secondary" data-act="toggle-active">${d.active ? "Pausa" : "Återuppta"}</button>`}
@@ -541,7 +541,7 @@ async function loadStock(symbol) {
     window.scrollTo(0, scroll);
     if (focused) document.getElementById(focused)?.focus();
   }
-  if (symbol.endsWith(".ST") && S.stock[symbol].quote?.name) loadInsider(symbol, S.insiderMonths || 12);
+  if (isUs(symbol) || (symbol.endsWith(".ST") && S.stock[symbol].quote?.name)) loadInsider(symbol, S.insiderMonths || 12);
 }
 
 function viewStock(symbol) {
@@ -609,11 +609,16 @@ function stockDetails(symbol) {
     out.push(`<section class="card"><div class="section-title"><h2>Balansräkning</h2><span class="muted small">per ${h(b.asOf)}</span></div>
       <dl class="kv">${brows.map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join("")}</dl></section>`);
   }
-  if (symbol.endsWith(".ST")) out.push(insiderSection(symbol));
+  if (hasInsider(symbol)) out.push(insiderSection(symbol));
   return out.join("");
 }
 
 // Insynshandel
+
+/** Amerikansk aktie (AAPL, BRK-B): insynshandeln kommer från SEC i stället för FI. */
+const isUs = (s) => /^[A-Z]{1,5}([.-][A-Z])?$/.test(s);
+const hasInsider = (s) => s.endsWith(".ST") || isUs(s);
+const insiderKey = (symbol, months) => (isUs(symbol) ? symbol : issuerOf(symbol)) + "|" + months;
 
 function issuerOf(symbol) {
   const n = S.stock[symbol]?.quote?.name || "";
@@ -621,11 +626,13 @@ function issuerOf(symbol) {
 }
 async function loadInsider(symbol, months) {
   const issuer = issuerOf(symbol);
-  const key = issuer + "|" + months;
-  if (!issuer || S.insider[key]) return;
+  const key = insiderKey(symbol, months);
+  if ((!issuer && !isUs(symbol)) || S.insider[key]) return;
   S.insider[key] = { loading: true };
   try {
-    S.insider[key] = await api(`/v1/web/insider?issuer=${encodeURIComponent(issuer)}&months=${months}`);
+    S.insider[key] = await api(isUs(symbol)
+      ? `/v1/web/insider?symbol=${encodeURIComponent(symbol)}&months=${months}`
+      : `/v1/web/insider?issuer=${encodeURIComponent(issuer)}&months=${months}`);
   } catch {
     S.insider[key] = { error: true };
   }
@@ -635,10 +642,12 @@ async function loadInsider(symbol, months) {
 function insiderSection(symbol) {
   const months = S.insiderMonths || 12;
   const kind = S.insiderKind || "all";
-  const data = S.insider[issuerOf(symbol) + "|" + months];
+  const data = S.insider[insiderKey(symbol, months)];
+  const us = isUs(symbol);
+  const src = us ? "SEC" : "Finansinspektionen";
   let body;
-  if (!data || data.loading) body = `<p class="muted">Hämtar från Finansinspektionen…</p>`;
-  else if (data.error) body = `<p class="muted">Finansinspektionen svarar inte just nu.</p>`;
+  if (!data || data.loading) body = `<p class="muted">Hämtar från ${src}…</p>`;
+  else if (data.error) body = `<p class="muted">${src} svarar inte just nu.</p>`;
   else {
     const all = data.trades;
     const sum = (k) => all.filter((t) => t.kind === k).reduce((s, t) => s + (t.amount || 0), 0);
@@ -654,13 +663,15 @@ function insiderSection(symbol) {
         <div>${shown.map((t) => `<div class="trade">
             <span class="who">${h(t.who)}</span>
             <span class="amt">${t.amount != null ? h(big(t.amount, currencySymbol(t.currency))) : ""}</span>
-            <span class="muted small">${t.kind === "köp" ? '<span class="pill buy">Köp</span>' : t.kind === "sälj" ? '<span class="pill sell">Sälj</span>' : h(t.action)} ${h(t.date)}${t.role ? " · " + h(t.role) : ""}${t.relatedTo ? " · närstående till " + h(t.relatedTo) : ""}</span>
+            <span class="muted small">${t.kind === "köp" ? '<span class="pill buy">Köp</span>' : t.kind === "sälj" ? '<span class="pill sell">Sälj</span>' : h(t.action)} ${h(t.date)}${t.role ? " · " + h(t.role) : ""}${t.relatedTo ? " · närstående till " + h(t.relatedTo) : ""}${t.planned ? " · handelsplan" : ""}</span>
             <span class="muted small amt">${t.volume != null ? fmtNum(t.volume, 0) + " st" : ""}${t.price != null ? " à " + fmtNum(t.price) : ""}</span>
           </div>`).join("") || `<p class="muted">Inga sådana affärer.</p>`}</div>`
-      : `<p class="muted">Inga insynsaffärer de senaste ${months} månaderna.</p>`;
+      : `<p class="muted">Inga ${us ? "köp eller försäljningar på börsen" : "insynsaffärer"} de senaste ${months} månaderna.</p>`;
+    if (us && data.trades?.length) body += `<p class="muted small">Från Form 4-anmälningar till SEC: bara köp och försäljningar på börsen, inte tilldelade aktier eller optioner. "Handelsplan" = försäljning bestämd i förväg (10b5-1), ofta en svagare signal.</p>`;
   }
+  const link = us ? data?.url || `https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&ticker=${encodeURIComponent(symbol)}&type=4` : "https://marknadssok.fi.se/Publiceringsklient/sv-SE/Search/Start/Insyn";
   return `<section class="card" id="insider">
-    <div class="section-title"><h2>Insynshandel</h2><a class="small" href="https://marknadssok.fi.se/Publiceringsklient/sv-SE/Search/Start/Insyn" target="_blank" rel="noopener">FI ›</a></div>
+    <div class="section-title"><h2>Insynshandel</h2><a class="small" href="${h(link)}" target="_blank" rel="noopener">${us ? "SEC" : "FI"} ›</a></div>
     <div class="seg" role="group" aria-label="Period">${[3, 6, 12].map((m) => `<button data-act="ins-months" data-m="${m}" data-symbol="${h(symbol)}" aria-pressed="${months === m}">${m} mån</button>`).join("")}</div>
     ${body}
   </section>`;
