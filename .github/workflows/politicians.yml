@@ -1,0 +1,39 @@
+# Räknar ut hur det gått för politikernas aktieaffärer (.github/scripts/politician_returns.py) en gång om dygnet
+# och lägger resultatet på grenen "data" (ersätts varje gång, så att historiken inte växer). Servern läser
+# https://raw.githubusercontent.com/Sampe24/prisbevakning/data/politicians/summary.json
+name: Politikernas avkastning
+
+on:
+  schedule:
+    - cron: "23 7 * * *"     # efter datasetets nattliga uppdatering
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: politicians
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyarrow==23.0.1
+      - name: Räkna
+        run: python .github/scripts/politician_returns.py "$RUNNER_TEMP/out"
+      - name: Publicera på grenen data
+        run: |
+          cd "$RUNNER_TEMP/out"
+          rm -rf .cache
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Politikernas avkastning $(date -u +%F)"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
